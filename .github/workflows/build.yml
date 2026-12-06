@@ -42,7 +42,7 @@ jobs:
             ~/.gradle/caches
             ~/.gradle/wrapper
             ~/.pub-cache
-          key: dsh-go-v3
+          key: dsh-go-v5
           restore-keys: dsh-go-
 
       - name: Install packaging tools
@@ -50,7 +50,6 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq apktool aapt
           pip3 install -q pillow numpy
-          apktool --version
 
       - name: Clone dsh-go source
         run: git clone --depth 1 https://github.com/ccch1mneyyy/dsh-go.git src
@@ -69,7 +68,6 @@ jobs:
           g = pathlib.Path('android/app/build.gradle')
           k = pathlib.Path('android/app/build.gradle.kts')
           if g.exists():
-              print(g.read_text()[:3000])
               g.write_text(g.read_text() + '''
           // FORCE_ARM64
           android {
@@ -90,7 +88,6 @@ jobs:
           ''')
               print('FORCE_ARM64_OK groovy')
           elif k.exists():
-              print(k.read_text()[:3000])
               k.write_text(k.read_text() + '''
           // FORCE_ARM64
           android {
@@ -116,19 +113,34 @@ jobs:
           EOF
           df -h /
 
-      - name: Build release APK
+      - name: Build release APK with heartbeat
         working-directory: src/app
         run: |
-          echo "BUILD_START $(date -u +%H:%M:%S)"
           flutter pub get
-          flutter build apk --release --target-platform android-arm64 --no-pub
-          echo "BUILD_DONE $(date -u +%H:%M:%S)"
+          echo "BUILD_START $(date -u +%H:%M:%S) free=$(df -h / | awk 'NR==2{print $4}')"
+          ( flutter build apk --release --target-platform android-arm64 --no-pub \
+              > /tmp/build.log 2>&1; echo $? > /tmp/build.rc ) &
+          PID=$!
+          while kill -0 $PID 2>/dev/null; do
+            sleep 20
+            FREE=$(df -h / | awk 'NR==2{print $4}')
+            LAST=$(tr '\r' '\n' < /tmp/build.log | grep -v '^\[ *[=]* *\]' | grep -v '^$' | tail -1)
+            echo "[$(date -u +%H:%M:%S)] free=$FREE | ${LAST:0:110}"
+          done
+          wait $PID || true
+          RC=$(cat /tmp/build.rc 2>/dev/null || echo 1)
+          echo "===== BUILD_RC=$RC ====="
+          tr '\r' '\n' < /tmp/build.log | tail -60
+          exit $RC
 
-      - name: Show build result
+      - name: Normalize APK name for repack
         run: |
-          df -h /
-          du -sh src/app/build 2>/dev/null || true
           ls -lh src/app/build/app/outputs/flutter-apk/ || true
+          APK=$(ls src/app/build/app/outputs/flutter-apk/*.apk 2>/dev/null | head -1)
+          echo "PICKED=$APK"
+          test -n "$APK"
+          cp "$APK" src/app/build/app-arm64-release.apk
+          ls -lh src/app/build/app-arm64-release.apk
 
       - name: Free space before repack
         run: |
@@ -139,7 +151,17 @@ jobs:
         run: |
           BT=$(ls -d $ANDROID_HOME/build-tools/* 2>/dev/null | sort -V | tail -1)
           export PATH="$BT:$PATH"
-          bash scripts/repack.sh || echo "REPACK_FAILED 保留原始构建 APK"
+          bash scripts/repack.sh
+
+      - name: Verify output
+        if: always()
+        run: |
+          BT=$(ls -d $ANDROID_HOME/build-tools/* 2>/dev/null | sort -V | tail -1)
+          ls -lh out/ || true
+          for f in out/*.apk; do
+            echo "== $f"
+            "$BT/aapt" dump badging "$f" 2>/dev/null | grep -E "^(package|application-label:|launchable-activity|native-code)" || true
+          done
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -147,5 +169,5 @@ jobs:
           name: 蓝色大肥鱼-apk
           path: |
             out/*.apk
-            src/app/build/app/outputs/flutter-apk/*.apk
+            src/app/build/app-arm64-release.apk
           if-no-files-found: warn
