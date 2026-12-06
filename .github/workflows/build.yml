@@ -35,6 +35,16 @@ jobs:
           flutter-version: 3.47.5
           channel: stable
 
+      - name: Cache gradle and pub
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.pub-cache
+          key: dsh-go-v3
+          restore-keys: dsh-go-
+
       - name: Install packaging tools
         run: |
           sudo apt-get update -qq
@@ -51,7 +61,7 @@ jobs:
       - name: Apply source patches
         run: python3 scripts/patch.py
 
-      - name: Force arm64 only
+      - name: Force arm64 only and no R8
         working-directory: src/app
         run: |
           python3 - <<'EOF'
@@ -59,7 +69,7 @@ jobs:
           g = pathlib.Path('android/app/build.gradle')
           k = pathlib.Path('android/app/build.gradle.kts')
           if g.exists():
-              print(g.read_text()[:4000])
+              print(g.read_text()[:3000])
               g.write_text(g.read_text() + '''
           // FORCE_ARM64
           android {
@@ -70,11 +80,17 @@ jobs:
                       abiFilters "arm64-v8a"
                   }
               }
+              buildTypes {
+                  release {
+                      minifyEnabled false
+                      shrinkResources false
+                  }
+              }
           }
           ''')
-              print('patched', g)
+              print('FORCE_ARM64_OK groovy')
           elif k.exists():
-              print(k.read_text()[:4000])
+              print(k.read_text()[:3000])
               k.write_text(k.read_text() + '''
           // FORCE_ARM64
           android {
@@ -85,27 +101,34 @@ jobs:
                       abiFilters.add("arm64-v8a")
                   }
               }
+              buildTypes {
+                  release {
+                      isMinifyEnabled = false
+                      isShrinkResources = false
+                  }
+              }
           }
           ''')
-              print('patched', k)
+              print('FORCE_ARM64_OK kts')
           else:
-              print('NO GRADLE FILE FOUND')
+              print('NO GRADLE FILE')
               sys.exit(1)
           EOF
-          echo "=== 构建前磁盘 ==="
           df -h /
 
       - name: Build release APK
         working-directory: src/app
         run: |
+          echo "BUILD_START $(date -u +%H:%M:%S)"
           flutter pub get
-          flutter build apk --release --target-platform android-arm64
+          flutter build apk --release --target-platform android-arm64 --no-pub
+          echo "BUILD_DONE $(date -u +%H:%M:%S)"
 
-      - name: Show build size
+      - name: Show build result
         run: |
           df -h /
           du -sh src/app/build 2>/dev/null || true
-          ls -lh src/app/build/app/outputs/flutter-apk/ 2>/dev/null || true
+          ls -lh src/app/build/app/outputs/flutter-apk/ || true
 
       - name: Free space before repack
         run: |
@@ -116,7 +139,7 @@ jobs:
         run: |
           BT=$(ls -d $ANDROID_HOME/build-tools/* 2>/dev/null | sort -V | tail -1)
           export PATH="$BT:$PATH"
-          bash scripts/repack.sh
+          bash scripts/repack.sh || echo "REPACK_FAILED 保留原始构建 APK"
 
       - uses: actions/upload-artifact@v4
         if: always()
