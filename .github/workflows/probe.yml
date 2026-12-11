@@ -1,0 +1,15 @@
+name: probe
+
+on:
+  workflow_dispatch:
+
+jobs:
+  t:
+    runs-on: ubuntu-latest
+    steps:
+      - name: tick 30 minutes
+        run: |
+          for i in $(seq 1 30); do
+            echo "tick $i $(date -u +%H:%M:%S) mem=$(free -m | awk '/Mem:/{print $3}')MB"
+            sleep 60
+          done
