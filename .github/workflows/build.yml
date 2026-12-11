@@ -38,8 +38,14 @@ jobs:
       - name: Install python deps
         run: pip3 install -q pillow numpy
 
-      - name: Clone dsh-go source
-        run: git clone --depth 1 https://github.com/ccch1mneyyy/dsh-go.git src
+      - name: Fetch source tarball
+        run: |
+          mkdir -p src
+          echo "FETCH_START $(date -u +%H:%M:%S)"
+          curl -L --fail --max-time 600 \
+            https://codeload.github.com/ccch1mneyyy/dsh-go/tar.gz/refs/heads/main \
+            | tar xz -C src --strip-components=1
+          echo "FETCH_DONE $(date -u +%H:%M:%S)  $(du -sh src | cut -f1)"
 
       - name: Unpack kit
         run: tar xzf kit.tar.gz -C .
@@ -68,7 +74,7 @@ jobs:
           m = re.search(r'ndkVersion\s*=?\s*["\']([\d\.]+)["\']', s2)
           if m and inst and m.group(1) not in inst:
               s2 = re.sub(r'ndkVersion\s*=?\s*["\'][\d\.]+["\']', 'ndkVersion "%s"' % inst[-1], s2)
-              print('NDK_VERSION', m.group(1), '->', inst[-1])
+              print('NDK_REUSE', m.group(1), '->', inst[-1])
           g.write_text(s2)
           mf = app/'android/app/src/main/AndroidManifest.xml'
           t = mf.read_text()
@@ -94,12 +100,10 @@ jobs:
                   if os.path.exists(p): o.save(p,'PNG',optimize=True); n+=1
           print('ICONS_REPLACED', n)
           EOF
-          df -h /
 
-      - name: Build DEBUG apk (fast path)
+      - name: Build DEBUG apk
         working-directory: src/app
         run: |
-          flutter pub get
           echo "DEBUG_START $(date -u +%H:%M:%S)"
           flutter build apk --debug --target-platform android-arm64
           echo "DEBUG_DONE $(date -u +%H:%M:%S)"
@@ -112,12 +116,13 @@ jobs:
           path: src/app/build/app/outputs/flutter-apk/*.apk
           if-no-files-found: warn
 
-      - name: Build RELEASE apk (may hit the wall)
+      - name: Build RELEASE apk
         continue-on-error: true
         working-directory: src/app
         run: |
           echo "RELEASE_START $(date -u +%H:%M:%S)"
-          flutter build apk --release --target-platform android-arm64 || echo "RELEASE_FAILED 不影响上面的 debug 包"
+          flutter build apk --release --target-platform android-arm64 \
+            || echo "RELEASE_FAILED（不影响上面的 debug 包）"
 
       - name: Upload release apk
         if: always()
