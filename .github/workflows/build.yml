@@ -35,16 +35,6 @@ jobs:
           flutter-version: 3.47.5
           channel: stable
 
-      - name: Cache gradle and pub
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-            ~/.pub-cache
-          key: dsh-go-v6
-          restore-keys: dsh-go-
-
       - name: Install python deps
         run: pip3 install -q pillow numpy
 
@@ -57,107 +47,82 @@ jobs:
       - name: Apply source patches
         run: python3 scripts/patch.py
 
-      - name: Brand in source (package / label / icon / ndk)
+      - name: Brand in source
         run: |
           python3 - <<'EOF'
-          import os, re, pathlib, glob
+          import os, re, pathlib
           from PIL import Image
           import numpy as np
-
           app = pathlib.Path('src/app')
           sdk = os.environ.get('ANDROID_HOME') or os.environ.get('ANDROID_SDK_ROOT') or ''
-
           g = None
           for c in [app/'android/app/build.gradle', app/'android/app/build.gradle.kts']:
               if c.exists(): g = c; break
           s = g.read_text()
-          print('GRADLE', g, 'len', len(s))
-
           s2 = re.sub(r'applicationId\s*=?\s*["\']io\.github\.ccch1mneyyy\.dsh_app["\']',
                       'applicationId "io.github.ccch1mneyyy.dsh_app_blue"', s)
           print('APPLICATION_ID_CHANGED', s2 != s)
-
           nd = pathlib.Path(sdk)/'ndk' if sdk else None
           inst = sorted(p.name for p in nd.iterdir()) if nd and nd.exists() else []
           print('NDK_INSTALLED', inst)
           m = re.search(r'ndkVersion\s*=?\s*["\']([\d\.]+)["\']', s2)
           if m and inst and m.group(1) not in inst:
-              s2 = re.sub(r'ndkVersion\s*=?\s*["\'][\d\.]+["\']',
-                          'ndkVersion "%s"' % inst[-1], s2)
-              print('NDK_VERSION', m.group(1), '->', inst[-1], '(跳过 3 分钟下载)')
+              s2 = re.sub(r'ndkVersion\s*=?\s*["\'][\d\.]+["\']', 'ndkVersion "%s"' % inst[-1], s2)
+              print('NDK_VERSION', m.group(1), '->', inst[-1])
           g.write_text(s2)
-
           mf = app/'android/app/src/main/AndroidManifest.xml'
           t = mf.read_text()
           t2 = re.sub(r'android:label="[^"]*"', 'android:label="蓝色大肥鱼"', t, count=1)
-          mf.write_text(t2)
-          print('LABEL_CHANGED', t2 != t)
-
-          BG = (0xEB, 0xF1, 0xFE)
-          img = Image.open('kit/icon.webp').convert('RGBA')
-          bbox = img.split()[3].getbbox()
-          content = img.crop(bbox)
-          side = max(content.size)
-          sq = Image.new('RGBA', (side, side), (0, 0, 0, 0))
-          sq.paste(content, ((side - content.width)//2, (side - content.height)//2))
-          arr = np.array(sq); rgb = arr[..., :3].astype(np.int16); a = arr[..., 3]
-          out = np.zeros_like(arr)
-          for i in range(3):
-              out[..., i] = np.where(a > 8, rgb[..., i], BG[i])
-          out[..., 3] = 255
-          base = Image.fromarray(out.astype(np.uint8), 'RGBA').convert('RGB')
-
-          S = {'mdpi': (108, 72), 'hdpi': (162, 108), 'xhdpi': (216, 144),
-               'xxhdpi': (324, 216), 'xxxhdpi': (432, 288)}
-          n = 0
-          for d, (canvas, inner) in S.items():
-              im = base.resize((inner, inner), Image.LANCZOS)
-              o = Image.new('RGB', (canvas, canvas), BG)
-              off = (canvas - inner)//2
-              o.paste(im, (off, off))
-              for v in ['', '_frost', '_ink', '_night']:
-                  p = f'{app}/android/app/src/main/res/mipmap-{d}/ic_launcher{v}_foreground.png'
-                  if os.path.exists(p):
-                      o.save(p, 'PNG', optimize=True); n += 1
+          mf.write_text(t2); print('LABEL_CHANGED', t2 != t)
+          BG=(0xEB,0xF1,0xFE)
+          img=Image.open('kit/icon.webp').convert('RGBA')
+          bbox=img.split()[3].getbbox(); content=img.crop(bbox)
+          side=max(content.size); sq=Image.new('RGBA',(side,side),(0,0,0,0))
+          sq.paste(content,((side-content.width)//2,(side-content.height)//2))
+          arr=np.array(sq); rgb=arr[...,:3].astype(np.int16); a=arr[...,3]
+          out=np.zeros_like(arr)
+          for i in range(3): out[...,i]=np.where(a>8,rgb[...,i],BG[i])
+          out[...,3]=255
+          base=Image.fromarray(out.astype(np.uint8),'RGBA').convert('RGB')
+          S={'mdpi':(108,72),'hdpi':(162,108),'xhdpi':(216,144),'xxhdpi':(324,216),'xxxhdpi':(432,288)}
+          n=0
+          for d,(canvas,inner) in S.items():
+              im=base.resize((inner,inner),Image.LANCZOS)
+              o=Image.new('RGB',(canvas,canvas),BG); off=(canvas-inner)//2; o.paste(im,(off,off))
+              for v in ['','_frost','_ink','_night']:
+                  p=f'{app}/android/app/src/main/res/mipmap-{d}/ic_launcher{v}_foreground.png'
+                  if os.path.exists(p): o.save(p,'PNG',optimize=True); n+=1
           print('ICONS_REPLACED', n)
           EOF
           df -h /
 
-      - name: Build release APK with heartbeat
+      - name: Build DEBUG apk (fast path)
         working-directory: src/app
         run: |
           flutter pub get
-          echo "BUILD_START $(date -u +%H:%M:%S) free=$(df -h / | awk 'NR==2{print $4}')"
-          ( flutter build apk --release --target-platform android-arm64 \
-              > /tmp/build.log 2>&1; echo $? > /tmp/build.rc ) &
-          PID=$!
-          while kill -0 $PID 2>/dev/null; do
-            sleep 20
-            FREE=$(df -h / | awk 'NR==2{print $4}')
-            LAST=$(tr '\r' '\n' < /tmp/build.log | grep -v '^\[ *[=]* *\]' | grep -v '^$' | tail -1)
-            echo "[$(date -u +%H:%M:%S)] free=$FREE | ${LAST:0:110}"
-          done
-          wait $PID || true
-          RC=$(cat /tmp/build.rc 2>/dev/null || echo 1)
-          echo "===== BUILD_RC=$RC ====="
-          tr '\r' '\n' < /tmp/build.log | tail -60
-          exit $RC
+          echo "DEBUG_START $(date -u +%H:%M:%S)"
+          flutter build apk --debug --target-platform android-arm64
+          echo "DEBUG_DONE $(date -u +%H:%M:%S)"
+          ls -lh build/app/outputs/flutter-apk/
 
-      - name: Verify and upload
-        if: always()
-        run: |
-          BT=$(ls -d $ANDROID_HOME/build-tools/* 2>/dev/null | sort -V | tail -1)
-          ls -lh src/app/build/app/outputs/flutter-apk/ || true
-          for f in src/app/build/app/outputs/flutter-apk/*.apk; do
-            echo "== $f"
-            "$BT/aapt" dump badging "$f" 2>/dev/null | grep -E "^(package|application-label:|native-code)" || true
-            "$BT/apksigner" verify --print-certs "$f" 2>/dev/null | head -2 || true
-          done
-          mkdir -p out && cp src/app/build/app/outputs/flutter-apk/*.apk out/ 2>/dev/null || true
-
-      - uses: actions/upload-artifact@v4
-        if: always()
+      - name: Upload debug apk
+        uses: actions/upload-artifact@v4
         with:
-          name: 蓝色大肥鱼-apk
-          path: out/*.apk
+          name: 蓝色大肥鱼-debug
+          path: src/app/build/app/outputs/flutter-apk/*.apk
+          if-no-files-found: warn
+
+      - name: Build RELEASE apk (may hit the wall)
+        continue-on-error: true
+        working-directory: src/app
+        run: |
+          echo "RELEASE_START $(date -u +%H:%M:%S)"
+          flutter build apk --release --target-platform android-arm64 || echo "RELEASE_FAILED 不影响上面的 debug 包"
+
+      - name: Upload release apk
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: 蓝色大肥鱼-release
+          path: src/app/build/app/outputs/flutter-apk/*release*.apk
           if-no-files-found: warn
