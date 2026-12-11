@@ -12,7 +12,6 @@ jobs:
 
       - name: Free disk space
         run: |
-          df -h /
           sudo swapoff -a 2>/dev/null || true
           sudo rm -f /swapfile /mnt/swapfile 2>/dev/null || true
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost \
@@ -59,27 +58,42 @@ jobs:
           import os, re, pathlib
           from PIL import Image
           import numpy as np
+
+          def set_prop(src, prop, value):
+              pat = re.compile(r'(%s)(\s*=\s*|\s+)["\']([^"\']*)["\']' % re.escape(prop))
+              m = pat.search(src)
+              if not m: return src, None
+              return pat.sub(lambda mm: f'{prop}{mm.group(2)}"{value}"', src, count=1), m.group(3)
+
           app = pathlib.Path('src/app')
           sdk = os.environ.get('ANDROID_HOME') or os.environ.get('ANDROID_SDK_ROOT') or ''
           g = None
-          for c in [app/'android/app/build.gradle', app/'android/app/build.gradle.kts']:
+          for c in [app/'android/app/build.gradle.kts', app/'android/app/build.gradle']:
               if c.exists(): g = c; break
+          print('GRADLE_FILE', g.name)
           s = g.read_text()
-          s2 = re.sub(r'applicationId\s*=?\s*["\']io\.github\.ccch1mneyyy\.dsh_app["\']',
-                      'applicationId "io.github.ccch1mneyyy.dsh_app_blue"', s)
-          print('APPLICATION_ID_CHANGED', s2 != s)
+
+          s, old = set_prop(s, 'applicationId', 'io.github.ccch1mneyyy.dsh_app_blue')
+          print('APPLICATION_ID', old, '->', 'io.github.ccch1mneyyy.dsh_app_blue' if old else 'NOT_FOUND')
+
           nd = pathlib.Path(sdk)/'ndk' if sdk else None
           inst = sorted(p.name for p in nd.iterdir()) if nd and nd.exists() else []
           print('NDK_INSTALLED', inst)
-          m = re.search(r'ndkVersion\s*=?\s*["\']([\d\.]+)["\']', s2)
+          m = re.search(r'ndkVersion\s*=?\s*["\']([\d\.]+)["\']', s)
           if m and inst and m.group(1) not in inst:
-              s2 = re.sub(r'ndkVersion\s*=?\s*["\'][\d\.]+["\']', 'ndkVersion "%s"' % inst[-1], s2)
-              print('NDK_REUSE', m.group(1), '->', inst[-1])
-          g.write_text(s2)
+              s, oldndk = set_prop(s, 'ndkVersion', inst[-1])
+              print('NDK_REUSE', oldndk, '->', inst[-1])
+          g.write_text(s)
+
+          for line in s.splitlines():
+              if 'applicationId' in line or 'ndkVersion' in line:
+                  print('VERIFY', line.strip())
+
           mf = app/'android/app/src/main/AndroidManifest.xml'
           t = mf.read_text()
           t2 = re.sub(r'android:label="[^"]*"', 'android:label="蓝色大肥鱼"', t, count=1)
           mf.write_text(t2); print('LABEL_CHANGED', t2 != t)
+
           BG=(0xEB,0xF1,0xFE)
           img=Image.open('kit/icon.webp').convert('RGBA')
           bbox=img.split()[3].getbbox(); content=img.crop(bbox)
@@ -122,7 +136,7 @@ jobs:
         run: |
           echo "RELEASE_START $(date -u +%H:%M:%S)"
           flutter build apk --release --target-platform android-arm64 \
-            || echo "RELEASE_FAILED（不影响上面的 debug 包）"
+            || echo "RELEASE_FAILED（不影响 debug 包）"
 
       - name: Upload release apk
         if: always()
