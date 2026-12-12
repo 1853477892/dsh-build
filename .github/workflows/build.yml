@@ -10,16 +10,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Free disk space
+      - name: Free disk space (keep swap and tool cache)
         run: |
-          sudo swapoff -a 2>/dev/null || true
-          sudo rm -f /swapfile /mnt/swapfile 2>/dev/null || true
+          df -h /
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost \
-            /opt/hostedtoolcache /usr/share/swift /usr/local/.ghcup \
-            /usr/local/lib/node_modules /usr/share/miniconda /opt/az \
+            /usr/share/swift /usr/local/.ghcup /usr/local/lib/node_modules \
+            /usr/share/miniconda /opt/az \
             /usr/local/lib/android/sdk/system-images \
             /usr/local/lib/android/sdk/emulator 2>/dev/null || true
           sudo apt-get clean
+          free -m
           df -h /
 
       - name: Set up Java 17
@@ -52,6 +52,26 @@ jobs:
       - name: Apply source patches
         run: python3 scripts/patch.py
 
+      - name: Cap gradle memory
+        run: |
+          python3 - <<'EOF'
+          import pathlib
+          p = pathlib.Path('src/app/android/gradle.properties')
+          s = p.read_text() if p.exists() else ''
+          want = {
+              'org.gradle.jvmargs': '-Xmx3g -XX:MaxMetaspaceSize=768m',
+              'org.gradle.daemon': 'false',
+              'org.gradle.parallel': 'false',
+              'org.gradle.workers.max': '2',
+              'kotlin.daemon.jvmargs': '-Xmx1g',
+          }
+          keys = set(want)
+          lines = [l for l in s.splitlines() if l.split('=')[0].strip() not in keys]
+          lines += [f'{k}={v}' for k, v in want.items()]
+          p.write_text('\n'.join(lines) + '\n')
+          print(p.read_text())
+          EOF
+
       - name: Brand in source
         run: |
           python3 - <<'EOF'
@@ -66,28 +86,15 @@ jobs:
               return pat.sub(lambda mm: f'{prop}{mm.group(2)}"{value}"', src, count=1), m.group(3)
 
           app = pathlib.Path('src/app')
-          sdk = os.environ.get('ANDROID_HOME') or os.environ.get('ANDROID_SDK_ROOT') or ''
           g = None
           for c in [app/'android/app/build.gradle.kts', app/'android/app/build.gradle']:
               if c.exists(): g = c; break
-          print('GRADLE_FILE', g.name)
           s = g.read_text()
-
           s, old = set_prop(s, 'applicationId', 'io.github.ccch1mneyyy.dsh_app_blue')
           print('APPLICATION_ID', old, '->', 'io.github.ccch1mneyyy.dsh_app_blue' if old else 'NOT_FOUND')
-
-          nd = pathlib.Path(sdk)/'ndk' if sdk else None
-          inst = sorted(p.name for p in nd.iterdir()) if nd and nd.exists() else []
-          print('NDK_INSTALLED', inst)
-          m = re.search(r'ndkVersion\s*=?\s*["\']([\d\.]+)["\']', s)
-          if m and inst and m.group(1) not in inst:
-              s, oldndk = set_prop(s, 'ndkVersion', inst[-1])
-              print('NDK_REUSE', oldndk, '->', inst[-1])
           g.write_text(s)
-
           for line in s.splitlines():
-              if 'applicationId' in line or 'ndkVersion' in line:
-                  print('VERIFY', line.strip())
+              if 'applicationId' in line: print('VERIFY', line.strip())
 
           mf = app/'android/app/src/main/AndroidManifest.xml'
           t = mf.read_text()
@@ -115,33 +122,27 @@ jobs:
           print('ICONS_REPLACED', n)
           EOF
 
-      - name: Build DEBUG apk
+      - name: Build DEBUG apk with memory heartbeat
         working-directory: src/app
         run: |
           echo "DEBUG_START $(date -u +%H:%M:%S)"
-          flutter build apk --debug --target-platform android-arm64
-          echo "DEBUG_DONE $(date -u +%H:%M:%S)"
-          ls -lh build/app/outputs/flutter-apk/
+          ( flutter build apk --debug --target-platform android-arm64 > /tmp/b.log 2>&1; echo $? > /tmp/b.rc ) &
+          PID=$!
+          while kill -0 $PID 2>/dev/null; do
+            sleep 20
+            LAST=$(tr '\r' '\n' < /tmp/b.log | grep -v '^\[ *[=]* *\]' | grep -v '^$' | tail -1)
+            echo "[$(date -u +%H:%M:%S)] mem=$(free -m | awk '/Mem:/{print $3}')/$(free -m | awk '/Mem:/{print $2}')MB swap=$(free -m | awk '/Swap:/{print $3}')MB free=$(df -h / | awk 'NR==2{print $4}') | ${LAST:0:90}"
+          done
+          wait $PID || true
+          RC=$(cat /tmp/b.rc 2>/dev/null || echo 1)
+          echo "===== DEBUG_RC=$RC ====="
+          tr '\r' '\n' < /tmp/b.log | tail -40
+          exit $RC
 
       - name: Upload debug apk
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: 蓝色大肥鱼-debug
           path: src/app/build/app/outputs/flutter-apk/*.apk
-          if-no-files-found: warn
-
-      - name: Build RELEASE apk
-        continue-on-error: true
-        working-directory: src/app
-        run: |
-          echo "RELEASE_START $(date -u +%H:%M:%S)"
-          flutter build apk --release --target-platform android-arm64 \
-            || echo "RELEASE_FAILED（不影响 debug 包）"
-
-      - name: Upload release apk
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: 蓝色大肥鱼-release
-          path: src/app/build/app/outputs/flutter-apk/*release*.apk
           if-no-files-found: warn
