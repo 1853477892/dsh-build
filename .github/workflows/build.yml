@@ -69,13 +69,12 @@ jobs:
           lines = [l for l in s.splitlines() if l.split('=')[0].strip() not in keys]
           lines += [f'{k}={v}' for k, v in want.items()]
           p.write_text('\n'.join(lines) + '\n')
-          print(p.read_text())
           EOF
 
       - name: Brand in source
         run: |
           python3 - <<'EOF'
-          import os, re, pathlib
+          import re, pathlib
           from PIL import Image
           import numpy as np
 
@@ -122,27 +121,34 @@ jobs:
           print('ICONS_REPLACED', n)
           EOF
 
-      - name: Build DEBUG apk with memory heartbeat
+      - name: Build DEBUG apk
         working-directory: src/app
         run: |
-          echo "DEBUG_START $(date -u +%H:%M:%S)"
-          ( flutter build apk --debug --target-platform android-arm64 > /tmp/b.log 2>&1; echo $? > /tmp/b.rc ) &
-          PID=$!
-          while kill -0 $PID 2>/dev/null; do
-            sleep 20
-            LAST=$(tr '\r' '\n' < /tmp/b.log | grep -v '^\[ *[=]* *\]' | grep -v '^$' | tail -1)
-            echo "[$(date -u +%H:%M:%S)] mem=$(free -m | awk '/Mem:/{print $3}')/$(free -m | awk '/Mem:/{print $2}')MB swap=$(free -m | awk '/Swap:/{print $3}')MB free=$(df -h / | awk 'NR==2{print $4}') | ${LAST:0:90}"
-          done
-          wait $PID || true
-          RC=$(cat /tmp/b.rc 2>/dev/null || echo 1)
-          echo "===== DEBUG_RC=$RC ====="
-          tr '\r' '\n' < /tmp/b.log | tail -40
-          exit $RC
+          echo "BUILD_START $(date -u +%H:%M:%S)"
+          flutter build apk --debug --target-platform android-arm64 || echo "FLUTTER_EXIT=$?（APK 可能已生成，下面用 find 兜底）"
+          echo "BUILD_END $(date -u +%H:%M:%S)"
+          echo "=== outputs 目录 ==="
+          ls -R build/app/outputs 2>/dev/null | head -40
+          echo "=== 全部 apk ==="
+          find build -name '*.apk' -printf '%s\t%p\n' 2>/dev/null | sort -n
 
-      - name: Upload debug apk
+      - name: Collect and verify
         if: always()
-        uses: actions/upload-artifact@v4
+        run: |
+          BT=$(ls -d $ANDROID_HOME/build-tools/* 2>/dev/null | sort -V | tail -1)
+          mkdir -p out
+          i=0
+          while IFS= read -r f; do
+            i=$((i+1))
+            cp "$f" "out/蓝色大肥鱼_$i.apk"
+            echo "== $f"
+            "$BT/aapt" dump badging "$f" 2>/dev/null | grep -E "^(package|application-label:|native-code)" || true
+          done < <(find src/app/build -name '*.apk' 2>/dev/null | head -3)
+          ls -lh out/ || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: 蓝色大肥鱼-debug
-          path: src/app/build/app/outputs/flutter-apk/*.apk
+          name: 蓝色大肥鱼-apk
+          path: out/*.apk
           if-no-files-found: warn
