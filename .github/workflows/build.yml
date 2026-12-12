@@ -6,11 +6,11 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
 
-      - name: Free disk space (keep swap and tool cache)
+      - name: Free disk space (keep swap)
         run: |
           df -h /
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost \
@@ -34,14 +34,17 @@ jobs:
           flutter-version: 3.47.5
           channel: stable
 
-      - name: Install python deps
-        run: pip3 install -q pillow numpy
+      - name: Install system deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xz-utils file zstd curl unzip
+          pip3 install -q pillow numpy
 
       - name: Fetch source tarball
         run: |
           mkdir -p src
           echo "FETCH_START $(date -u +%H:%M:%S)"
-          curl -L --fail --max-time 600 \
+          curl -L --fail --max-time 900 \
             https://codeload.github.com/ccch1mneyyy/dsh-go/tar.gz/refs/heads/main \
             | tar xz -C src --strip-components=1
           echo "FETCH_DONE $(date -u +%H:%M:%S)  $(du -sh src | cut -f1)"
@@ -93,18 +96,15 @@ jobs:
           s, old = set_prop(s, 'applicationId', 'io.github.ccch1mneyyy.dsh_app_blue')
           print('APPLICATION_ID', old, '->', 'io.github.ccch1mneyyy.dsh_app_blue' if old else 'NOT_FOUND')
 
-          out_lines = []
-          disabled = 0
+          out, disabled = [], 0
           for line in s.splitlines():
               st = line.strip()
               if 'applicationIdSuffix' in line and not st.startswith('//'):
-                  out_lines.append('// disabled: ' + st)
-                  disabled += 1
+                  out.append('// disabled: ' + st); disabled += 1
               else:
-                  out_lines.append(line)
-          s = '\n'.join(out_lines) + '\n'
+                  out.append(line)
+          s = '\n'.join(out) + '\n'
           print('PACKAGE_SUFFIX_DISABLED', disabled)
-
           g.write_text(s)
           for line in s.splitlines():
               if 'applicationId' in line: print('VERIFY', line.strip())
@@ -120,10 +120,10 @@ jobs:
           side=max(content.size); sq=Image.new('RGBA',(side,side),(0,0,0,0))
           sq.paste(content,((side-content.width)//2,(side-content.height)//2))
           arr=np.array(sq); rgb=arr[...,:3].astype(np.int16); a=arr[...,3]
-          out=np.zeros_like(arr)
-          for i in range(3): out[...,i]=np.where(a>8,rgb[...,i],BG[i])
-          out[...,3]=255
-          base=Image.fromarray(out.astype(np.uint8),'RGBA').convert('RGB')
+          outarr=np.zeros_like(arr)
+          for i in range(3): outarr[...,i]=np.where(a>8,rgb[...,i],BG[i])
+          outarr[...,3]=255
+          base=Image.fromarray(outarr.astype(np.uint8),'RGBA').convert('RGB')
           S={'mdpi':(108,72),'hdpi':(162,108),'xhdpi':(216,144),'xxhdpi':(324,216),'xxxhdpi':(432,288)}
           n=0
           for d,(canvas,inner) in S.items():
@@ -135,27 +135,48 @@ jobs:
           print('ICONS_REPLACED', n)
           EOF
 
+      - name: Build runtime bundle
+        working-directory: src
+        run: |
+          echo "RUNTIME_START $(date -u +%H:%M:%S)"
+          bash runtime/build-runtime.sh arm64-v8a
+          echo "RUNTIME_DONE $(date -u +%H:%M:%S)"
+          python3 -I tooling/check_runtime_bundle.py arm64
+          du -sh runtime/out/arm64-v8a/* || true
+          ls -lh runtime/out/arm64-v8a/jniLibs/arm64-v8a/ runtime/out/arm64-v8a/assets/runtime/ | head -20
+          df -h /
+
       - name: Build DEBUG apk
         working-directory: src/app
         run: |
           echo "BUILD_START $(date -u +%H:%M:%S)"
           flutter build apk --debug --target-platform android-arm64 || echo "FLUTTER_EXIT=$?（APK 可能已生成，下面 find 兜底）"
           echo "BUILD_END $(date -u +%H:%M:%S)"
-          ls -R build/app/outputs 2>/dev/null | head -40
           find build -name '*.apk' -printf '%s\t%p\n' 2>/dev/null | sort -n
 
-      - name: Collect and verify
+      - name: Collect, sign and verify
         if: always()
         run: |
           BT=$(ls -d $ANDROID_HOME/build-tools/* 2>/dev/null | sort -V | tail -1)
           mkdir -p out
           i=0
           while IFS= read -r f; do
+            [ -n "$f" ] || continue
+            case "$f" in *debug*|*release*) ;; *) continue ;; esac
             i=$((i+1))
-            cp "$f" "out/蓝色大肥鱼_$i.apk"
-            echo "== $f"
-            "$BT/aapt" dump badging "$f" 2>/dev/null | grep -E "^(package|application-label:|native-code)" || true
-          done < <(find src/app/build -name '*.apk' 2>/dev/null | head -3)
+            if "$BT/apksigner" sign --ks kit/dshkey.jks --ks-key-alias dsh \
+                 --ks-pass pass:android --key-pass pass:android \
+                 --out "out/蓝色大肥鱼_$i.apk" "$f"; then
+              echo "== signed $f"
+              "$BT/aapt" dump badging "out/蓝色大肥鱼_$i.apk" 2>/dev/null | grep -E "^(package|application-label:|native-code)" || true
+              "$BT/apksigner" verify --print-certs "out/蓝色大肥鱼_$i.apk" 2>/dev/null | grep SHA-256 || true
+            else
+              echo "== sign failed $f"
+            fi
+            [ $i -ge 2 ] && break
+          done < <(find src/app/build -name '*.apk' 2>/dev/null)
+          echo "=== 运行时是否进包 ==="
+          unzip -l out/*.apk 2>/dev/null | grep -iE "libproot|runtime/manifest" || echo "!! 运行时仍缺失"
           ls -lh out/ || true
 
       - uses: actions/upload-artifact@v4
