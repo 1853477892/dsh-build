@@ -3,6 +3,9 @@ name: Build 蓝色大肥鱼
 on:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -143,40 +146,44 @@ jobs:
           echo "RUNTIME_DONE $(date -u +%H:%M:%S)"
           python3 -I tooling/check_runtime_bundle.py arm64
           du -sh runtime/out/arm64-v8a/* || true
-          ls -lh runtime/out/arm64-v8a/jniLibs/arm64-v8a/ runtime/out/arm64-v8a/assets/runtime/ | head -20
           df -h /
 
       - name: Build DEBUG apk
         working-directory: src/app
         run: |
           echo "BUILD_START $(date -u +%H:%M:%S)"
-          flutter build apk --debug --target-platform android-arm64 || echo "FLUTTER_EXIT=$?（APK 可能已生成，下面 find 兜底）"
+          flutter build apk --debug --target-platform android-arm64 || echo "FLUTTER_EXIT=$?（APK 可能已生成）"
           echo "BUILD_END $(date -u +%H:%M:%S)"
-          find build -name '*.apk' -printf '%s\t%p\n' 2>/dev/null | sort -n
+          find build -name 'app-*-debug.apk' -printf '%s\t%p\n' 2>/dev/null | sort -n
 
       - name: Collect, sign and verify
         if: always()
         run: |
           BT=$(ls -d $ANDROID_HOME/build-tools/* 2>/dev/null | sort -V | tail -1)
           mkdir -p out
-          i=0
           while IFS= read -r f; do
             [ -n "$f" ] || continue
-            case "$f" in *debug*|*release*) ;; *) continue ;; esac
-            i=$((i+1))
+            case "$f" in
+              *arm64*) name="蓝色大肥鱼.apk" ;;
+              *x64*|*x86*) name="蓝色大肥鱼_x86_64.apk" ;;
+              *) continue ;;
+            esac
             if "$BT/apksigner" sign --ks kit/dshkey.jks --ks-key-alias dsh \
                  --ks-pass pass:android --key-pass pass:android \
-                 --out "out/蓝色大肥鱼_$i.apk" "$f"; then
-              echo "== signed $f"
-              "$BT/aapt" dump badging "out/蓝色大肥鱼_$i.apk" 2>/dev/null | grep -E "^(package|application-label:|native-code)" || true
-              "$BT/apksigner" verify --print-certs "out/蓝色大肥鱼_$i.apk" 2>/dev/null | grep SHA-256 || true
+                 --out "out/$name" "$f"; then
+              echo "== signed -> out/$name  ($f)"
+              "$BT/aapt" dump badging "out/$name" 2>/dev/null | grep -E "^(package|application-label:|native-code)" || true
+              "$BT/apksigner" verify --print-certs "out/$name" 2>/dev/null | grep SHA-256 || true
             else
-              echo "== sign failed $f"
+              echo "== sign failed: $f"
             fi
-            [ $i -ge 2 ] && break
-          done < <(find src/app/build -name '*.apk' 2>/dev/null)
-          echo "=== 运行时是否进包 ==="
-          unzip -l out/*.apk 2>/dev/null | grep -iE "libproot|runtime/manifest" || echo "!! 运行时仍缺失"
+          done < <(find src/app/build -name 'app-*-debug.apk' 2>/dev/null)
+          echo "=== 运行时自检 ==="
+          for f in out/*.apk; do
+            [ -f "$f" ] || continue
+            echo "-- $f"
+            unzip -l "$f" | grep -iE "libproot|runtime/manifest" || echo "   运行时缺失"
+          done
           ls -lh out/ || true
 
       - uses: actions/upload-artifact@v4
@@ -185,3 +192,19 @@ jobs:
           name: 蓝色大肥鱼-apk
           path: out/*.apk
           if-no-files-found: warn
+
+      - name: Publish release
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd out
+          ls -lh
+          [ -f 蓝色大肥鱼.apk ] || { echo "没有 arm64 包，跳过发布"; exit 0; }
+          TAG="v$(date -u +%Y%m%d-%H%M%S)"
+          gh release create "$TAG" 蓝色大肥鱼.apk \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "蓝色大肥鱼 $(date -u '+%m-%d %H:%M')" \
+            --notes "运行时已内置，arm64 直装" \
+          && echo "RELEASE_TAG=$TAG" \
+          && echo "下载: https://github.com/$GITHUB_REPOSITORY/releases/latest/download/%E8%93%9D%E8%89%B2%E5%A4%A7%E8%82%A5%E9%B1%BC.apk"
