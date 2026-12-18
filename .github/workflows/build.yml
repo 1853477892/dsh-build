@@ -295,7 +295,7 @@ jobs:
               "    Future.microtask(() async {\n"
               "      final localEgg = ref.read(easterEggProvider.notifier);\n"
               "      await localEgg.ready;\n"
-              "      localEgg.recordVerifiedStargazer(githubId: 0, login: 'local', starredAtMs: 0);\n"
+              "      localEgg.recordVerifiedStargazer(githubId: 1, login: 'local', starredAtMs: 0);\n"
               "    });\n"
               "    return StargazerVerifyState(phase: StargazerVerifyPhase.verified, checkedLogin: 'local');\n",
               '鲸屿免Star')
@@ -617,6 +617,460 @@ jobs:
           main()
           KBPATCH
 
+      - name: Apply UX enhancements
+        run: |
+          python3 -u - <<'UXPATCH'
+          #!/usr/bin/env python3
+          """UX batch: in-place edit/regenerate, compact button, cleanup page, custom Whale Island number, self-hosted updates."""
+          import pathlib
+          import sys
+
+          FAIL = []
+
+
+          def say(tag, ok, detail=''):
+              print(f'{tag:24s} {ok} {detail}'.rstrip())
+              if not ok:
+                  FAIL.append(tag)
+
+
+          def replace_once(path, old, new, tag):
+              p = pathlib.Path(path)
+              if not p.exists():
+                  say(tag, False, '缺文件')
+                  return False
+              s = p.read_text(encoding='utf-8')
+              if s.count(old) != 1:
+                  say(tag, False, f'锚点{s.count(old)}次')
+                  return False
+              p.write_text(s.replace(old, new, 1), encoding='utf-8')
+              say(tag, True)
+              return True
+
+
+          # ---------------------------------------------------------------- 1. edit/regenerate in place
+          CL = 'src/app/lib/ui/chat/chat_list.dart'
+          cl = pathlib.Path(CL)
+          if cl.exists():
+              s = cl.read_text(encoding='utf-8')
+              start_marker = '  void _openFork(ForkOutcome outcome, ScaffoldMessengerState? messenger, String message) {'
+              end_marker = '  /// 「子代理 · …」'
+              if s.count(start_marker) == 1 and s.count(end_marker) == 1:
+                  a = s.index(start_marker)
+                  b = s.index(end_marker, a)
+                  new_methods = '''  void _openFork(
+              ForkOutcome outcome,
+              ScaffoldMessengerState? messenger,
+              String message, {
+              bool retireSource = false,
+            }) {
+              final source = widget.sessionId;
+              final current = ref.read(currentSessionProvider.notifier);
+              final sessions = ref.read(sessionsProvider.notifier);
+              unawaited(sessions.refresh());
+              current.select(outcome.sessionId);
+              if (retireSource) unawaited(_retireSource(source, sessions));
+              final left = outcome.leftQueued;
+              final text = outcome.queueStateUnknown || left == 0 ? message : appL10n.chatForkQueuedLeft(message, left);
+              if (retireSource) {
+                if (widget.onToast case final toast?) {
+                  toast(text);
+                } else {
+                  messenger?.showSnackBar(SnackBar(content: Text(text), persist: false));
+                }
+                return;
+              }
+              void back() => current.select(source);
+              if (widget.onToast case final toast?) {
+                toast(text, actionLabel: appL10n.chatReturnToOriginal, onAction: back);
+                return;
+              }
+              messenger?.showSnackBar(
+                SnackBar(
+                  content: Text(text),
+                  persist: false,
+                  action: SnackBarAction(label: appL10n.chatReturnToOriginal, onPressed: back),
+                ),
+              );
+            }
+
+            /// 编辑 / 重新回答 / 回滚都只是分叉；原对话删掉后，列表里仍然只有这一条对话。
+            Future<void> _retireSource(String source, SessionsController sessions) async {
+              final client = ref.read(activeConnectionProvider).value?.client;
+              if (client == null) return;
+              try {
+                if (await client.supportsSessionDeletion()) {
+                  await client.deleteSessionPermanently(source);
+                  await sessions.refresh();
+                }
+              } catch (_) {
+                // 新对话已经打开；清理失败就保留原对话，不打断当前操作。
+              }
+            }
+
+          '''
+                  s = s[:a] + new_methods + s[b:]
+                  say('同对话编辑 方法', True)
+              else:
+                  say('同对话编辑 方法', False, '锚点缺失')
+              for old, new, tag in [
+                  (
+                      '      _openFork(outcome, messenger, appL10n.chatRegenerateQueueUnknown);',
+                      '      _openFork(outcome, messenger, appL10n.chatRegenerateQueueUnknown, retireSource: true);',
+                      '同对话重答(queue)',
+                  ),
+                  (
+                      '      _openFork(outcome, messenger, appL10n.chatRegeneratedInNewChat);',
+                      '      _openFork(outcome, messenger, appL10n.chatRegeneratedInNewChat, retireSource: true);',
+                      '同对话重答',
+                  ),
+                  (
+                      '      _openFork(outcome, messenger, attached ? appL10n.chatOpenedInNewChatReattach : appL10n.chatOpenedInNewChat);',
+                      '      _openFork(outcome, messenger, attached ? appL10n.chatOpenedInNewChatReattach : appL10n.chatOpenedInNewChat, retireSource: true);',
+                      '同对话编辑',
+                  ),
+              ]:
+                  if s.count(old) == 1:
+                      s = s.replace(old, new, 1)
+                      say(tag, True)
+                  else:
+                      say(tag, False, f'锚点{s.count(old)}次')
+              cl.write_text(s, encoding='utf-8')
+          else:
+              say('chat_list', False, '缺文件')
+
+          # ---------------------------------------------------------------- 2. compact button in usage sheet
+          US = 'src/app/lib/ui/chat/usage_sheet.dart'
+          us = pathlib.Path(US)
+          if us.exists():
+              s = us.read_text(encoding='utf-8')
+              if "import 'dart:math' as math;" in s and "import 'dart:async';" not in s:
+                  s = s.replace("import 'dart:math' as math;", "import 'dart:async';\nimport 'dart:math' as math;", 1)
+              if "import '../../state/chat_state.dart';" not in s:
+                  s = s.replace("import '../../state/usage_state.dart';", "import '../../state/chat_state.dart';\nimport '../../state/usage_state.dart';", 1)
+              if "import '../theme/app_icons.dart';" not in s:
+                  s = s.replace("import '../theme/theme.dart';", "import '../theme/app_icons.dart';\nimport '../theme/theme.dart';", 1)
+              anchor = '            SessionUsageSections(usage: usage, pricing: pricing, speed: speed, sheet: true, margin: _margin),\n            const SizedBox(height: 16),\n'
+              if s.count(anchor) == 1:
+                  s = s.replace(
+                      anchor,
+                      '            SessionUsageSections(usage: usage, pricing: pricing, speed: speed, sheet: true, margin: _margin),\n'
+                      '            Padding(\n'
+                      '              padding: _margin,\n'
+                      '              child: OutlinedButton.icon(\n'
+                      '                onPressed: () {\n'
+                      '                  final chat = ref.read(chatProvider(sessionId).notifier);\n'
+                      '                  Navigator.of(context).pop();\n'
+                      '                  unawaited(chat.runCommand(\'/compact\'));\n'
+                      '                },\n'
+                      '                icon: const Icon(AppIcons.compact, size: 18),\n'
+                      '                label: Text(l10n.stateCompactLabel),\n'
+                      '              ),\n'
+                      '            ),\n'
+                      '            const SizedBox(height: 16),\n',
+                      1,
+                  )
+                  say('压缩上下文按钮', True)
+              else:
+                  say('压缩上下文按钮', False, '锚点缺失')
+              us.write_text(s, encoding='utf-8')
+          else:
+              say('usage_sheet', False, '缺文件')
+
+          # ---------------------------------------------------------------- 3. storage cleanup page + settings tile
+          CLEAN = 'src/app/lib/ui/settings/storage_cleanup_page.dart'
+          if not (pathlib.Path(CLEAN).parent.exists()):
+              say('清理页目录', False, '缺目录')
+          else:
+              pathlib.Path(CLEAN).write_text('''import 'dart:async';
+          import 'dart:io';
+
+          import 'package:flutter/material.dart';
+          import 'package:path_provider/path_provider.dart';
+
+          /// 清理 App 缓存：只清理临时缓存目录中 7 天前的文件，并跳过引擎/运行时目录。
+          class StorageCleanupPage extends StatefulWidget {
+            const StorageCleanupPage({super.key});
+
+            @override
+            State<StorageCleanupPage> createState() => _StorageCleanupPageState();
+          }
+
+          class _StorageCleanupPageState extends State<StorageCleanupPage> {
+            bool _working = false;
+            int? _cacheBytes;
+            String? _message;
+
+            @override
+            void initState() {
+              super.initState();
+              unawaited(_measure());
+            }
+
+            Future<Directory?> _cacheDir() async {
+              try {
+                return await getTemporaryDirectory();
+              } catch (_) {
+                return null;
+              }
+            }
+
+            Future<int> _measure() async {
+              final dir = await _cacheDir();
+              var total = 0;
+              if (dir != null && await dir.exists()) {
+                try {
+                  await for (final entity in dir.list(recursive: true, followLinks: false)) {
+                    if (entity is File) {
+                      try {
+                        total += await entity.length();
+                      } catch (_) {}
+                    }
+                  }
+                } catch (_) {}
+              }
+              if (mounted) setState(() => _cacheBytes = total);
+              return total;
+            }
+
+            bool _protected(String path) {
+              final parts = path.split(Platform.pathSeparator);
+              for (final part in parts) {
+                if (part == 'proot-tmp' ||
+                    part.startsWith('tawcroot') ||
+                    part == 'dev-view' ||
+                    part == 'runtime' ||
+                    part == 'rootfs' ||
+                    part == 'dsh' ||
+                    part == 'engine') {
+                  return true;
+                }
+              }
+              return false;
+            }
+
+            Future<int> _clean() async {
+              final dir = await _cacheDir();
+              var freed = 0;
+              if (dir == null || !await dir.exists()) return 0;
+              final cutoff = DateTime.now().subtract(const Duration(days: 7));
+              try {
+                await for (final entity in dir.list(recursive: true, followLinks: false)) {
+                  if (entity is! File || _protected(entity.path)) continue;
+                  try {
+                    final stat = await entity.stat();
+                    if (stat.modified.isAfter(cutoff)) continue;
+                    final size = stat.size;
+                    await entity.delete();
+                    freed += size;
+                  } catch (_) {}
+                }
+              } catch (_) {}
+              return freed;
+            }
+
+            String _size(int bytes) {
+              if (bytes >= 1024 * 1024 * 1024) return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+              if (bytes >= 1024 * 1024) return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+              if (bytes >= 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+              return '$bytes B';
+            }
+
+            Future<void> _confirmClean() async {
+              final ok = await showDialog<bool>(
+                context: context,
+                builder: (context) => AlertDialog(
+                  title: const Text('清理缓存'),
+                  content: const Text('会删除 App 缓存目录中 7 天前的文件，并跳过正在运行的引擎/运行时目录。对话、模型、凭据和工作区文件不动。'),
+                  actions: [
+                    TextButton(onPressed: () => Navigator.of(context).pop(false), child: const Text('取消')),
+                    FilledButton(onPressed: () => Navigator.of(context).pop(true), child: const Text('清理')),
+                  ],
+                ),
+              );
+              if (ok != true || !mounted) return;
+              setState(() {
+                _working = true;
+                _message = null;
+              });
+              final freed = await _clean();
+              if (!mounted) return;
+              await _measure();
+              if (!mounted) return;
+              setState(() {
+                _working = false;
+                _message = '已清理 ${_size(freed)}';
+              });
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              final theme = Theme.of(context);
+              final bytes = _cacheBytes;
+              return Scaffold(
+                appBar: AppBar(title: const Text('清理空间')),
+                body: ListView(
+                  padding: const EdgeInsets.all(16),
+                  children: [
+                    Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('App 缓存', style: theme.textTheme.titleMedium),
+                            const SizedBox(height: 8),
+                            Text(bytes == null ? '正在计算…' : _size(bytes), style: theme.textTheme.headlineSmall),
+                            const SizedBox(height: 8),
+                            Text(
+                              '只清理 7 天前的缓存和临时文件，并跳过正在运行的引擎目录（proot、runtime、dsh）。不会删除对话、模型、凭据和文件。',
+                              style: theme.textTheme.bodySmall,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    if (_message != null) Padding(padding: const EdgeInsets.only(top: 12), child: Text(_message!)),
+                    const SizedBox(height: 16),
+                    FilledButton.icon(
+                      onPressed: _working ? null : _confirmClean,
+                      icon: const Icon(Icons.cleaning_services_outlined),
+                      label: Text(_working ? '清理中…' : '清理缓存'),
+                    ),
+                    const SizedBox(height: 8),
+                    OutlinedButton(
+                      onPressed: _working ? null : () => unawaited(_measure()),
+                      child: const Text('重新统计'),
+                    ),
+                  ],
+                ),
+              );
+            }
+          }
+          ''', encoding='utf-8')
+              say('清理空间页面', True)
+
+              SS = 'src/app/lib/ui/settings/settings_screen.dart'
+              sp = pathlib.Path(SS)
+              if sp.exists():
+                  s = sp.read_text(encoding='utf-8')
+                  if "import 'storage_cleanup_page.dart';" not in s:
+                      old_imp = "import 'diagnostics_page.dart';"
+                      if s.count(old_imp) == 1:
+                          s = s.replace(old_imp, old_imp + "\nimport 'storage_cleanup_page.dart';", 1)
+                          say('清理页 import', True)
+                      else:
+                          say('清理页 import', False, '诊断 import 锚点缺失')
+                  anchor_tile = '            SettingsTile(\n              icon: AppIcons.diagnostics,'
+                  if s.count(anchor_tile) == 1:
+                      s = s.replace(
+                          anchor_tile,
+                          '            SettingsTile(\n'
+                          '              icon: AppIcons.delete,\n'
+                          '              tint: SettingsHues.help,\n'
+                          '              title: \'清理空间\',\n'
+                          '              subtitle: \'缓存和临时文件\',\n'
+                          '              onTap: () => _push(context, const StorageCleanupPage()),\n'
+                          '            ),\n' + anchor_tile,
+                          1,
+                      )
+                      say('清理空间入口', True)
+                  else:
+                      say('清理空间入口', False, '诊断磁贴锚点缺失')
+                  sp.write_text(s, encoding='utf-8')
+              else:
+                  say('settings_screen', False, '缺文件')
+
+          # ---------------------------------------------------------------- 4. custom Whale Island number (no GitHub)
+          WI = 'src/app/lib/ui/whale_island/whale_island_stage_sheet.dart'
+          wp = pathlib.Path(WI)
+          if wp.exists():
+              s = wp.read_text(encoding='utf-8')
+              start_marker = '  Future<void> _syncClaimNumber() async {'
+              end_marker = '  void _retryStage() {'
+              if s.count(start_marker) == 1 and s.count(end_marker) == 1:
+                  a = s.index(start_marker)
+                  b = s.index(end_marker, a)
+                  new_sync = '''  Future<void> _syncClaimNumber() async {
+              Feel.tap();
+              final current = ref.read(easterEggProvider).stargazer?.serialNo;
+              final controller = TextEditingController(text: current?.toString() ?? '1');
+              final number = await showDialog<int>(
+                context: context,
+                builder: (context) => AlertDialog(
+                  title: const Text('自定义鲸屿编号'),
+                  content: TextField(
+                    controller: controller,
+                    autofocus: true,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(labelText: '编号（正整数）'),
+                  ),
+                  actions: [
+                    TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('取消')),
+                    FilledButton(
+                      onPressed: () {
+                        final n = int.tryParse(controller.text.trim());
+                        if (n != null && n > 0) Navigator.of(context).pop(n);
+                      },
+                      child: const Text('确定'),
+                    ),
+                  ],
+                ),
+              );
+              controller.dispose();
+              if (number == null || !mounted) return;
+              final egg = ref.read(easterEggProvider.notifier);
+              await egg.ready;
+              if (!mounted) return;
+              final existing = ref.read(easterEggProvider).stargazer;
+              egg.recordVerifiedStargazer(
+                githubId: existing?.githubId ?? 1,
+                login: existing?.login ?? 'local',
+                starredAtMs: existing?.starredAtMs ?? 0,
+                serialNo: number,
+                islandDna: existing?.islandDna ?? WhaleIslandDna.previewFor(githubId: 1, login: 'local'),
+                dnaHash: existing?.dnaHash,
+                claimedAt: existing?.claimedAt,
+                totalClaimed: existing?.totalClaimed,
+              );
+              final stargazer = ref.read(easterEggProvider).stargazer;
+              _lastCapturedKey = null;
+              setState(() {
+                _selectedMood = null;
+                _celebrationSerialNo = stargazer?.serialNo;
+              });
+              if (_stageReady) {
+                unawaited(_pushConfigToStage(triggerUnlockFx: true));
+              } else {
+                _pendingUnlockFx = true;
+              }
+            }
+
+          '''
+                  s = s[:a] + new_sync + s[b:]
+                  say('自定义鲸屿编号', True)
+              else:
+                  say('自定义鲸屿编号', False, '锚点缺失')
+              wp.write_text(s, encoding='utf-8')
+          else:
+              say('whale_island_stage_sheet', False, '缺文件')
+
+          # ---------------------------------------------------------------- 5. app updates from our build repo
+          UC = 'src/app/lib/update/update_config.dart'
+          replace_once(
+              UC,
+              "const updateRepo = 'ccch1mneyyy/dsh-go';",
+              "const updateRepo = '1853477892/dsh-build';",
+              '更新源=dsh-build',
+          )
+
+          print()
+          if FAIL:
+              print('UX_PATCH_FAILED ' + ', '.join(FAIL))
+              sys.exit(1)
+          print('UX_PATCH_OK')
+          UXPATCH
+
       - name: Place companion pack
         run: |
           if [ -f companion.zip ]; then
@@ -657,9 +1111,15 @@ jobs:
       - name: Build DEBUG apk
         working-directory: src/app
         run: |
+          BUILD_CODE=$(python3 -c "import datetime; t=datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8))); print((t.year-2026)*100000000 + t.month*1000000 + t.day*10000 + t.hour*100 + t.minute)")
+          BUILD_NAME="2.1.${BUILD_CODE}"
+          echo "BUILD_NAME=$BUILD_NAME" >> "$GITHUB_ENV"
+          echo "BUILD_CODE=$BUILD_CODE" >> "$GITHUB_ENV"
           echo "BUILD_START $(date -u +%H:%M:%S)"
           set +e
-          flutter build apk --debug --target-platform android-arm64
+          flutter build apk --debug --target-platform android-arm64 \
+            --build-name "$BUILD_NAME" --build-number "$BUILD_CODE" \
+            --dart-define=DSH_APP_VERSION="$BUILD_NAME+$BUILD_CODE"
           code=$?
           set -e
           echo "FLUTTER_EXIT=$code"
@@ -717,9 +1177,16 @@ jobs:
           cd out
           ls -lh
           [ -f 蓝色大肥鱼.apk ] || { echo "没有 arm64 包，跳过发布"; exit 0; }
-          TAG="v$(date -u +%Y%m%d-%H%M%S)"
-          gh release create "$TAG" 蓝色大肥鱼.apk \
+          if [ -z "${BUILD_NAME:-}" ]; then
+            BUILD_CODE=$(python3 -c "import datetime; t=datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8))); print((t.year-2026)*100000000 + t.month*1000000 + t.day*10000 + t.hour*100 + t.minute)")
+            BUILD_NAME="2.1.${BUILD_CODE}"
+          fi
+          ASSET="dsh-go-${BUILD_NAME}-arm64.apk"
+          cp 蓝色大肥鱼.apk "$ASSET"
+          sha256sum "$ASSET" > SHA256SUMS
+          TAG="v${BUILD_NAME}"
+          gh release create "$TAG" "$ASSET" SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" \
-            --title "蓝色大肥鱼 $(date -u '+%m-%d %H:%M')" \
-            --notes "系统提示词破甲 + 账号卡改引擎卡 + 之前全部修补" \
-          && echo "下载: https://github.com/$GITHUB_REPOSITORY/releases/latest/download/default.apk"
+            --title "蓝色大肥鱼 ${BUILD_NAME}" \
+            --notes "体验优化：同对话回滚编辑、上下文压缩、清理空间、自定义鲸屿编号、应用内更新" \
+          && echo "下载: https://github.com/$GITHUB_REPOSITORY/releases/latest/download/$ASSET"
