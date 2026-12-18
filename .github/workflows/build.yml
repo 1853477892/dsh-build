@@ -142,6 +142,7 @@ jobs:
           #!/usr/bin/env python3
           """Apply 蓝色大肥鱼 source patches onto the fetched dsh-go tree (run from repo root)."""
           import pathlib
+          import re
           import sys
 
           FAIL = []
@@ -230,7 +231,11 @@ jobs:
           s = p.read_text(encoding='utf-8')
           head = 'class _SettingsOverviewState extends ConsumerState<SettingsOverview> {'
           if s.count(head) == 1:
-              p.write_text(s[: s.index(head)] + NEW_OVERVIEW, encoding='utf-8')
+              start = s.index(head)
+              rest = start + len(head)
+              cands = [x for x in (s.find('\nclass ', rest), s.find('\n/// ', rest)) if x != -1]
+              end = min(cands) if cands else len(s)
+              p.write_text(s[:start] + NEW_OVERVIEW + s[end:], encoding='utf-8')
               say('概览卡=本机引擎', True)
           else:
               say('概览卡=本机引擎', False, f'类头命中{s.count(head)}次')
@@ -653,9 +658,14 @@ jobs:
         working-directory: src/app
         run: |
           echo "BUILD_START $(date -u +%H:%M:%S)"
-          flutter build apk --debug --target-platform android-arm64 || echo "FLUTTER_EXIT=$?（APK 可能已生成）"
+          set +e
+          flutter build apk --debug --target-platform android-arm64
+          code=$?
+          set -e
+          echo "FLUTTER_EXIT=$code"
           echo "BUILD_END $(date -u +%H:%M:%S)"
-          find build -name 'app-*-debug.apk' -printf '%s\t%p\n' 2>/dev/null | sort -n
+          find build -name 'app-*.apk' -printf '%s\t%p\n' 2>/dev/null | sort -n || true
+          find build -name 'app-*-debug.apk' | grep -q . || { echo "NO_APK_PRODUCED"; exit 1; }
 
       - name: Collect, sign and verify
         if: always()
