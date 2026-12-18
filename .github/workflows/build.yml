@@ -192,11 +192,11 @@ jobs:
               say(tag or path, True, f'{start + 1}-{end + 1}')
 
 
-          SS = 'app/lib/ui/settings/settings_screen.dart'
-          ZH_PARTS = 'app/lib/l10n/parts/hub_zh.arb'
-          EN_PARTS = 'app/lib/l10n/parts/hub_en.arb'
-          ZH_MAIN = 'app/lib/l10n/app_zh.arb'
-          EN_MAIN = 'app/lib/l10n/app_en.arb'
+          SS = 'src/app/lib/ui/settings/settings_screen.dart'
+          ZH_PARTS = 'src/app/lib/l10n/parts/hub_zh.arb'
+          EN_PARTS = 'src/app/lib/l10n/parts/hub_en.arb'
+          ZH_MAIN = 'src/app/lib/l10n/app_zh.arb'
+          EN_MAIN = 'src/app/lib/l10n/app_en.arb'
 
           # ---------------------------------------------------------------- 1. 设置页
           drop_tile(SS, 'const AboutPage()', '删除 关于DSHGo 磁贴')
@@ -236,7 +236,7 @@ jobs:
               say('概览卡=本机引擎', False, f'类头命中{s.count(head)}次')
 
           # 账号页变成占位（任何入口点进去都看不到登录）。
-          sub('app/lib/ui/account/account_page.dart',
+          sub('src/app/lib/ui/account/account_page.dart',
               "  Widget build(BuildContext context) {\n    final l10n = context.l10n;\n    final state = ref.watch(accountProvider);\n",
               "  Widget build(BuildContext context) {\n"
               "    return const Scaffold(body: Center(child: Text('本机引擎已接管，无需账号')));\n"
@@ -285,7 +285,7 @@ jobs:
           patch_arb(EN_MAIN, EN_STRINGS, '英文文案(合并)')
 
           # ---------------------------------------------------------------- 3. 其他
-          sub('app/lib/state/stargazer_verify_state.dart',
+          sub('src/app/lib/state/stargazer_verify_state.dart',
               "    return const StargazerVerifyState();\n",
               "    Future.microtask(() async {\n"
               "      final localEgg = ref.read(easterEggProvider.notifier);\n"
@@ -294,19 +294,19 @@ jobs:
               "    });\n"
               "    return StargazerVerifyState(phase: StargazerVerifyPhase.verified, checkedLogin: 'local');\n",
               '鲸屿免Star')
-          sub('app/lib/state/session_export.dart',
+          sub('src/app/lib/state/session_export.dart',
               'bool get supported => connection?.client.canExportSessionLog ?? false;',
               'bool get supported => true;', '会话导出')
-          sub('app/lib/pets/pet_prefs.dart',
+          sub('src/app/lib/pets/pet_prefs.dart',
               "const builtInPets = ['deepy-whale', 'whale-girl', 'pink-fish'];",
               "const builtInPets = <String>[];", '删除三只宠物')
-          sub('app/lib/state/attachments.dart',
+          sub('src/app/lib/state/attachments.dart',
               'const maxFileBytes = 200 * 1024 * 1024;',
               'const maxFileBytes = 8 * 1024 * 1024 * 1024;', '单文件上限8G')
-          sub('app/lib/state/attachments.dart',
+          sub('src/app/lib/state/attachments.dart',
               'const maxMessageBytes = 400 * 1024 * 1024;',
               'const maxMessageBytes = 16 * 1024 * 1024 * 1024;', '单条上限16G')
-          sub('app/lib/state/attachments.dart',
+          sub('src/app/lib/state/attachments.dart',
               'const maxAttachments = 9;',
               'const maxAttachments = 20;', '附件20个')
 
@@ -316,6 +316,301 @@ jobs:
               sys.exit(1)
           print('PATCH_OK')
           PYEOF
+
+      - name: Smooth keyboard animation
+        run: |
+          python3 -u - <<'KBPATCH'
+          #!/usr/bin/env python3
+          """Keyboard-animation rebuild fix (applied from repo root with src/ tree)."""
+          import pathlib
+          import re
+          import sys
+
+          CS = 'src/app/lib/ui/chat/chat_screen.dart'
+          CP = 'src/app/lib/ui/chat/composer.dart'
+
+
+          def fail(tag):
+              print('KEYBOARD_SKIP ' + tag)
+
+
+          def main():
+              cs = pathlib.Path(CS).read_text(encoding='utf-8')
+              cp = pathlib.Path(CP).read_text(encoding='utf-8')
+
+              # ---------- chat_screen.dart ----------
+              # 1) typing: stop reading viewInsets in build (subscribe the whole page).
+              main_typing = '    final typing = ChatChrome.typingOf(context);\n'
+              old_typing = (
+                  '    final typing =\n'
+                  '        MediaQuery.sizeOf(context).height < WindowClass.compactHeight && '
+                  'MediaQuery.viewInsetsOf(context).bottom > 0;\n'
+              )
+              if cs.count(main_typing) == 1:
+                  cs = cs.replace(main_typing, '    final typing = _compactTyping;\n', 1)
+              elif cs.count(old_typing) == 1:
+                  cs = cs.replace(old_typing, '    final typing = _compactTyping;\n', 1)
+              else:
+                  fail('typing anchor missing')
+                  return
+
+              # 2) state field
+              a = '  double? _keyboardInset;\n  final _composerGroup = Object();\n'
+              if cs.count(a) != 1:
+                  fail('keyboardInset field anchor missing')
+                  return
+              cs = cs.replace(a, '  double? _keyboardInset;\n  bool _compactTyping = false;\n  final _composerGroup = Object();\n', 1)
+
+              # 3) didChangeDependencies init
+              a = '    _keyboardInset ??= View.of(context).viewInsets.bottom;\n'
+              if cs.count(a) != 1:
+                  fail('didChangeDependencies anchor missing')
+                  return
+              cs = cs.replace(
+                  a,
+                  '    if (_keyboardInset == null) {\n'
+                  '      final view = View.of(context);\n'
+                  '      _keyboardInset = view.viewInsets.bottom;\n'
+                  '      _compactTyping =\n'
+                  '          _keyboardInset! > 0 && view.physicalSize.height / view.devicePixelRatio < WindowClass.compactHeight;\n'
+                  '    }\n',
+                  1,
+              )
+
+              # 4) didChangeMetrics: only rebuild when the landscape-typing breakpoint flips.
+              a = (
+                  '  void didChangeMetrics() {\n'
+                  '    final inset = View.of(context).viewInsets.bottom;\n'
+                  '    final hidden = (_keyboardInset ?? 0) > 0 && inset == 0;\n'
+                  '    _keyboardInset = inset;\n'
+                  '    if (hidden && (_interactionRoute?.isCurrent ?? true)) _dismissSlashPalette();\n'
+                  '  }\n'
+              )
+              if cs.count(a) != 1:
+                  fail('didChangeMetrics anchor missing')
+                  return
+              cs = cs.replace(
+                  a,
+                  '  void didChangeMetrics() {\n'
+                  '    final view = View.of(context);\n'
+                  '    final inset = view.viewInsets.bottom;\n'
+                  '    final hidden = (_keyboardInset ?? 0) > 0 && inset == 0;\n'
+                  '    _keyboardInset = inset;\n'
+                  '    final compactTyping =\n'
+                  '        inset > 0 && view.physicalSize.height / view.devicePixelRatio < WindowClass.compactHeight;\n'
+                  '    if (compactTyping != _compactTyping) {\n'
+                  '      setState(() => _compactTyping = compactTyping);\n'
+                  '    }\n'
+                  '    if (hidden && (_interactionRoute?.isCurrent ?? true)) _dismissSlashPalette();\n'
+                  '  }\n',
+                  1,
+              )
+
+              # 5) composer stops taking inset-derived props from the page build.
+              cs, n = re.subn(r'(?m)^[ \t]*maxLines: Composer\.linesFor\(context\),\n', '', cs)
+              if n != 1:
+                  fail('maxLines linesFor anchor count=%d' % n)
+                  return
+              cs, n = re.subn(
+                  r'(?m)^([ \t]*)keyboardInset: MediaQuery\.viewInsetsOf\(context\)\.bottom,\n',
+                  r'\1followsKeyboard: true,\n',
+                  cs,
+              )
+              if n != 1:
+                  fail('keyboardInset prop anchor count=%d' % n)
+                  return
+
+              # ---------- composer.dart ----------
+              if cp.count('    this.keyboardInset = 0,\n') != 1:
+                  fail('composer ctor anchor')
+                  return
+              cp = cp.replace(
+                  '    this.keyboardInset = 0,\n',
+                  '    this.keyboardInset = 0,\n    this.followsKeyboard = false,\n',
+                  1,
+              )
+
+              a = '  final double keyboardInset;\n'
+              if cp.count(a) != 1:
+                  fail('composer field anchor')
+                  return
+              cp = cp.replace(
+                  a,
+                  '  final double keyboardInset;\n\n'
+                  '  /// The chat page lets the composer read the keyboard inset from the\n'
+                  '  /// FlutterView itself, so an animating keyboard rebuilds only this bar\n'
+                  '  /// and never the whole conversation page.\n'
+                  '  final bool followsKeyboard;\n',
+                  1,
+              )
+
+              a = '  static int linesFor(BuildContext pageContext) {\n'
+              if cp.count(a) != 1:
+                  fail('composer linesFor anchor')
+                  return
+              cp = cp.replace(
+                  a,
+                  '  static int linesForInset(BuildContext context, double inset) {\n'
+                  '    final available = MediaQuery.sizeOf(context).height - inset;\n'
+                  '    final line = MediaQuery.textScalerOf(context).scale(_fontSize) * _lineHeight;\n'
+                  '    if (line <= 0 || available <= 0) return 2;\n'
+                  '    return (available * 0.4 / line).floor().clamp(2, 6);\n'
+                  '  }\n\n'
+                  + a,
+                  1,
+              )
+
+              a = 'class _ComposerState extends State<Composer> with SingleTickerProviderStateMixin {\n'
+              if cp.count(a) != 1:
+                  fail('composer state mixin anchor')
+                  return
+              cp = cp.replace(
+                  a,
+                  'class _ComposerState extends State<Composer> with SingleTickerProviderStateMixin, WidgetsBindingObserver {\n',
+                  1,
+              )
+
+              a = '  late final _draftEmpty = ValueNotifier(widget.controller.text.trim().isEmpty);\n'
+              if cp.count(a) != 1:
+                  fail('composer field insert anchor')
+                  return
+              cp = cp.replace(
+                  a,
+                  a + '  double _keyboardBottom = 0;\n  int _keyboardLines = 6;\n',
+                  1,
+              )
+
+              if cp.count('widget.maxLines') != 4:
+                  fail('composer widget.maxLines count=%d' % cp.count('widget.maxLines'))
+                  return
+              cp = cp.replace('widget.maxLines <= 1', '_effectiveMaxLines <= 1')
+              cp = cp.replace('widget.maxLines > 1', '_effectiveMaxLines > 1')
+              cp = cp.replace('maxLines: fullscreen ? null : widget.maxLines,', 'maxLines: fullscreen ? null : _effectiveMaxLines,')
+
+              a = '    if (text.isEmpty || MediaQuery.sizeOf(context).height - widget.keyboardInset < _rowsMinHeight) {\n'
+              if cp.count(a) == 1:
+                  cp = cp.replace(
+                      a,
+                      '    if (text.isEmpty || MediaQuery.sizeOf(context).height - _effectiveKeyboardInset < _rowsMinHeight) {\n',
+                      1,
+                  )
+
+              a = '  void _keyboardMoved(double before) {\n    final inset = widget.keyboardInset;\n'
+              if cp.count(a) != 1:
+                  fail('keyboardMoved anchor')
+                  return
+              cp = cp.replace(
+                  a,
+                  '  double get _effectiveKeyboardInset => widget.followsKeyboard ? _keyboardBottom : widget.keyboardInset;\n'
+                  '  int get _effectiveMaxLines => widget.followsKeyboard ? _keyboardLines : widget.maxLines;\n\n'
+                  '  void _readKeyboard({required bool rebuild}) {\n'
+                  '    final inset = View.of(context).viewInsets.bottom;\n'
+                  '    if (inset == _keyboardBottom) return;\n'
+                  '    final before = _keyboardBottom;\n'
+                  '    _keyboardBottom = inset;\n'
+                  '    _keyboardMoved(before);\n'
+                  '    final lines = Composer.linesForInset(context, inset);\n'
+                  '    if (lines != _keyboardLines) {\n'
+                  '      if (rebuild) {\n'
+                  '        setState(() => _keyboardLines = lines);\n'
+                  '      } else {\n'
+                  '        _keyboardLines = lines;\n'
+                  '      }\n'
+                  '    }\n'
+                  '  }\n\n'
+                  '  @override\n'
+                  '  void didChangeMetrics() {\n'
+                  '    if (widget.followsKeyboard && mounted) _readKeyboard(rebuild: true);\n'
+                  '  }\n\n'
+                  + '  void _keyboardMoved(double before) {\n    final inset = _effectiveKeyboardInset;\n',
+                  1,
+              )
+
+              a = '  @override\n  void didChangeDependencies() {\n    super.didChangeDependencies();\n' \
+                  '    WidgetsBinding.instance.addPostFrameCallback((_) => _syncOpen(canMeasure: true));\n  }\n'
+              if cp.count(a) != 1:
+                  fail('composer didChangeDependencies anchor')
+                  return
+              cp = cp.replace(
+                  a,
+                  '  @override\n  void didChangeDependencies() {\n    super.didChangeDependencies();\n'
+                  '    if (widget.followsKeyboard) _readKeyboard(rebuild: false);\n'
+                  '    WidgetsBinding.instance.addPostFrameCallback((_) => _syncOpen(canMeasure: true));\n  }\n',
+                  1,
+              )
+
+              a = '  void initState() {\n    super.initState();\n    widget.controller.addListener(_draftChanged);\n'
+              if cp.count(a) != 1:
+                  fail('composer initState anchor')
+                  return
+              cp = cp.replace(
+                  a,
+                  '  void initState() {\n    super.initState();\n    widget.controller.addListener(_draftChanged);\n'
+                  '    if (widget.followsKeyboard) WidgetsBinding.instance.addObserver(this);\n',
+                  1,
+              )
+
+              a = '  void dispose() {\n    widget.controller.removeListener(_draftChanged);\n'
+              if cp.count(a) != 1:
+                  fail('composer dispose anchor')
+                  return
+              cp = cp.replace(
+                  a,
+                  '  void dispose() {\n    if (widget.followsKeyboard) WidgetsBinding.instance.removeObserver(this);\n'
+                  '    widget.controller.removeListener(_draftChanged);\n',
+                  1,
+              )
+
+              # ---------- pet_stage.dart: isolate the gesture-slop MediaQuery ----------
+              PS = 'src/app/lib/ui/pets/pet_stage.dart'
+              ps_path = pathlib.Path(PS)
+              if ps_path.exists():
+                  ps = ps_path.read_text(encoding='utf-8')
+                  old_widget = (
+                      '          child: MediaQuery(\n'
+                      '            // A drag starts after 6dp (the default slop is far more).\n'
+                  )
+                  old_data = (
+                      '            data: MediaQuery.of(context)\n'
+                      '                .copyWith(gestureSettings: const DeviceGestureSettings(touchSlop: PetMetrics.dragSlop / 2)),\n'
+                  )
+                  if ps.count(old_widget) == 1 and ps.count(old_data) == 1:
+                      ps = ps.replace(old_widget, '          child: _PetDragSlop(\n', 1)
+                      ps = ps.replace(old_data, '', 1)
+                      ps = ps.rstrip('\n') + '''
+
+          /// 只改拖动手势 slop 的 MediaQuery 包装：把 MediaQuery 依赖留在这一层，
+          /// 键盘动画（viewInsets 每帧变化）不再重建整只宠物。
+          class _PetDragSlop extends StatelessWidget {
+            const _PetDragSlop({required this.child});
+
+            final Widget child;
+
+            @override
+            Widget build(BuildContext context) {
+              final media = MediaQuery.of(context);
+              return MediaQuery(
+                // A drag starts after 6dp (the default slop is far more).
+                data: media.copyWith(gestureSettings: const DeviceGestureSettings(touchSlop: PetMetrics.dragSlop / 2)),
+                child: child,
+              );
+            }
+          }
+          '''
+                      ps_path.write_text(ps, encoding='utf-8')
+                      print('PET_STAGE_OK')
+                  else:
+                      print('PET_STAGE_SKIP')
+              else:
+                  print('PET_STAGE_SKIP_MISSING')
+
+              pathlib.Path(CS).write_text(cs, encoding='utf-8')
+              pathlib.Path(CP).write_text(cp, encoding='utf-8')
+              print('KEYBOARD_PATCH_OK')
+
+
+          main()
+          KBPATCH
 
       - name: Place companion pack
         run: |
